@@ -155,7 +155,8 @@ export default function Overview() {
                   <td>
                     <div>{a.name}</div>
                     <div className="muted" style={{ fontSize: 12 }}>
-                      {a.last_txn ? `up to ${dateLabel(a.last_txn)}` : "no statements yet"}
+                      {a.type === "cash" ? (a.balance === null ? "no cash tracked yet" : "withdrawn minus logged spends")
+                        : a.last_txn ? `up to ${dateLabel(a.last_txn)}` : "no statements yet"}
                     </div>
                   </td>
                   <td className="num">

@@ -8,6 +8,10 @@ INBOX_DIR = DATA_DIR / "inbox"
 ARCHIVE_DIR = DATA_DIR / "archive"
 FAILED_DIR = DATA_DIR / "failed"
 CAS_DIR = DATA_DIR / "cas"
+# Outside the project folder so resetting that folder can't delete the backups too. A custom data
+# folder (tests, a second profile) keeps its own backups and never mixes with the real ones.
+BACKUP_DIR = (DATA_DIR / "backups" if "FINMGR_DATA_DIR" in os.environ
+              else Path.home() / "Library" / "Application Support" / "Fin Manager" / "Backups")
 WEB_DIST = ROOT / "web" / "dist"
 
 for d in (DATA_DIR, INBOX_DIR, ARCHIVE_DIR, FAILED_DIR, CAS_DIR):

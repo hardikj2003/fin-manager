@@ -18,7 +18,8 @@ CATEGORIES = [
     ("Subscriptions & Software", "Lifestyle", "expense", None),
     ("Personal Care", "Lifestyle", "expense", None),
     ("Gifts & Donations", "Lifestyle", "expense", None),
-    ("Cash Withdrawal", "Lifestyle", "expense", None),
+    ("Unlogged Cash", "Lifestyle", "expense", None),  # cash gone from your wallet that you never logged
+    ("Cash Withdrawal", "Transfers", "transfer", None),
     ("Fees & Charges", "Financial", "expense", None),
     ("Taxes", "Financial", "expense", None),
     ("Loan EMI", "Financial", "expense", None),

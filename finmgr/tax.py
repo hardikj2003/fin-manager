@@ -4,6 +4,7 @@ import json
 import re
 from datetime import date
 
+from .analytics import NET, SPEND
 from .config import CAS_DIR
 from .db import one, rows
 from .investments import fifo
@@ -126,11 +127,11 @@ def fy_summaries(conn) -> list[dict]:
     out = []
     for fy in available_fys(conn):
         lo, hi = fy_range(fy)
-        r = one(conn, """SELECT
+        r = one(conn, f"""SELECT
               COALESCE(SUM(CASE WHEN kind='income' THEN amount END),0) income,
-              COALESCE(-SUM(CASE WHEN kind IN ('expense','refund') OR (kind='p2p' AND iou=0) THEN amount END),0) spending,
+              COALESCE(-SUM(CASE WHEN {SPEND} THEN {NET} END),0) spending,
               COALESCE(-SUM(CASE WHEN kind='investment' THEN amount END),0) invested
-            FROM transactions WHERE excluded=0 AND date BETWEEN ? AND ?""", (lo, hi))
+            FROM transactions t WHERE excluded=0 AND date BETWEEN ? AND ?""", (lo, hi))
         r = {k: round(v, 2) for k, v in r.items()}
         r["fy"] = fy
         r["savings"] = round(r["income"] - r["spending"], 2)

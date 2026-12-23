@@ -126,9 +126,9 @@ def overview(conn, month: str | None = None) -> dict:
     cur = month_totals(conn, month)
     prev = month_totals(conn, _shift(month, -1))
     nw = networth.current(conn)
-    unc = one(conn, f"""SELECT COUNT(*) n, ROUND(-COALESCE(SUM(amount),0),2) amount FROM transactions t
+    unc = one(conn, f"""SELECT COUNT(*) n, ROUND(-COALESCE(SUM({NET}),0),2) amount FROM transactions t
                         WHERE category='Uncategorized' AND {SPEND} AND substr(date,1,7)=?""", (month,))
-    fees = one(conn, f"""SELECT ROUND(-COALESCE(SUM(amount),0),2) s FROM transactions t
+    fees = one(conn, f"""SELECT ROUND(-COALESCE(SUM({NET}),0),2) s FROM transactions t
                          WHERE category='Fees & Charges' AND {SPEND} AND substr(date,1,7)=?""", (month,))["s"]
     return {
         "month": month,

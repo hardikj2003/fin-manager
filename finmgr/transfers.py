@@ -16,7 +16,8 @@ def match_transfers(conn) -> int:
     txns = rows(conn, """
         SELECT t.id, t.account_id, t.date, t.amount, t.kind, t.cat_source, a.type AS account_type
         FROM transactions t JOIN accounts a ON a.id = t.account_id
-        WHERE t.transfer_id IS NULL AND t.excluded = 0 AND t.cat_source != 'user'
+        WHERE t.transfer_id IS NULL AND t.excluded = 0 AND t.cat_source NOT IN ('user','user_rule')
+          AND COALESCE(t.category, '') != 'Cash Withdrawal'  -- its other side is the Cash account
         ORDER BY t.date""")
     outs = [t for t in txns if t["amount"] < 0]
     ins = [t for t in txns if t["amount"] > 0]
@@ -54,7 +55,7 @@ def match_transfers(conn) -> int:
 def link_refunds(conn) -> int:
     """A refund from a payment gateway takes the category of the matching earlier purchase."""
     refunds = rows(conn, """SELECT id, account_id, date, amount FROM transactions
-                            WHERE kind='refund' AND category='Refunds & Cashback' AND cat_source != 'user'""")
+                            WHERE kind='refund' AND category='Refunds & Cashback' AND cat_source NOT IN ('user','user_rule')""")
     n = 0
     for r in refunds:
         m = conn.execute("""

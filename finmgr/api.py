@@ -3,17 +3,20 @@
 import json
 import logging
 import shutil
+import uuid
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import analytics, categorize, investments, networth, secrets, tax, watcher
-from .config import FAILED_DIR, INBOX_DIR, WEB_DIST
+from . import alerts, analytics, backup, categorize, investments, networth, secrets, tax, watcher
+from .config import BACKUP_DIR, FAILED_DIR, INBOX_DIR, WEB_DIST
 from .db import all_settings, connect, get_setting, init_db, one, rows, set_setting, tx
 from .importers import import_file
 
@@ -23,16 +26,33 @@ log = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app):
     init_db()
+    backups = backup.start()
     obs = watcher.start()
     try:
         watcher.import_inbox()  # anything dropped while the app was closed
     except Exception:
         log.exception("Initial inbox import failed")
     yield
+    backups.set()
     obs.stop()
 
 
 app = FastAPI(title="Fin Manager", lifespan=lifespan)
+
+LOCAL_HOSTS = ["127.0.0.1", "localhost"]
+
+
+@app.middleware("http")
+async def block_other_sites(request: Request, call_next):
+    """A web page open in your browser must not be able to send requests (uploads, edits) to this app."""
+    origin = request.headers.get("origin")
+    if (origin and urlsplit(origin).hostname not in LOCAL_HOSTS) or request.headers.get("sec-fetch-site") == "cross-site":
+        return JSONResponse({"detail": "Requests from other sites are blocked."}, status_code=403)
+    return await call_next(request)
+
+
+# Added last so it runs first: stops DNS rebinding, where a site points its own name at 127.0.0.1.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
 
 
 def q(fn, *a, **kw):
@@ -41,6 +61,12 @@ def q(fn, *a, **kw):
         return fn(conn, *a, **kw)
     finally:
         conn.close()
+
+
+def _refresh(conn):
+    """Keep alerts and net worth in step after an edit."""
+    alerts.generate(conn)
+    networth.snapshot(conn)
 
 
 # --- Dashboard --------------------------------------------------------------
@@ -156,14 +182,23 @@ def patch_txn(tid: int, body: TxnPatch):
         for k in ("excluded", "iou"):
             if k in fields:
                 fields[k] = int(fields[k])
+        if {"kind", "iou", "person_id"} & fields.keys():
+            fields["cat_source"] = "user"  # your choice: automatic re-categorization must not undo it
         if fields:
             conn.execute(f"UPDATE transactions SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?",
                          [*fields.values(), tid])
         n = 0
         if body.apply_to_counterparty and body.category and t["counterparty"]:
+            # The choice is the rule, so this row follows it too, unless this edit also set something just for it.
+            follows = not {"kind", "iou", "person_id"} & body.model_fields_set
+            if follows:
+                conn.execute("UPDATE transactions SET cat_source='user_rule' WHERE id=?", (tid,))
             n = categorize.set_counterparty_rule(conn, t["counterparty"], body.category,
                                                  fields.get("kind") if fields.get("kind") == "p2p" else None,
                                                  body.person_id)
+            if follows and not one(conn, "SELECT transfer_id FROM transactions WHERE id=?", (tid,))["transfer_id"]:
+                n -= 1  # don't count this row among the "other" ones
+        _refresh(conn)
         return {"ok": True, "also_updated": n}
 
 
@@ -182,8 +217,7 @@ class ManualTxnIn(BaseModel):
 def add_transaction(body: ManualTxnIn):
     """Log a transaction by hand: cash spends, or a UPI/card payment you want to remember. A logged
     bank/card payment merges into the statement's row when that statement is imported."""
-    import uuid
-    from . import alerts, recurring
+    from . import recurring
     from .narration import clean_counterparty
     if body.amount <= 0 or body.direction not in ("out", "in"):
         raise HTTPException(400, "Amount must be positive; direction is 'out' or 'in'")
@@ -207,7 +241,9 @@ def add_transaction(body: ManualTxnIn):
             c["tax_tag"] = None
         if body.person_id:
             p = one(conn, "SELECT track_balance FROM people WHERE id=?", (body.person_id,))
-            c.update(person_id=body.person_id, iou=1 if p and p["track_balance"] else 0)
+            c.update(person_id=body.person_id, iou=1 if p and p["track_balance"] else 0, cat_source="user")
+            if not body.category:  # otherwise a loan would also count as spending
+                c.update(category="People & P2P", kind="p2p")
         cur = conn.execute("""
             INSERT INTO transactions(account_id, date, amount, description, counterparty, channel, category, kind,
                                      cat_source, person_id, iou, tax_tag, notes, hash)
@@ -232,7 +268,7 @@ def delete_transaction(tid: int):
             raise HTTPException(400, "Statement transactions can't be deleted; use Hide instead.")
         conn.execute("DELETE FROM splits WHERE txn_id=?", (tid,))
         conn.execute("DELETE FROM transactions WHERE id=?", (tid,))
-        networth.snapshot(conn)
+        _refresh(conn)
     return {"ok": True}
 
 
@@ -248,6 +284,7 @@ def set_splits(tid: int, splits: list[SplitIn]):
         for s in splits:
             if s.share:
                 conn.execute("INSERT INTO splits(txn_id, person_id, share) VALUES (?,?,?)", (tid, s.person_id, s.share))
+        alerts.generate(conn)
     return {"ok": True}
 
 
@@ -281,6 +318,7 @@ def review_assign(body: ReviewIn):
             person_id = p["id"]
         n = categorize.set_counterparty_rule(conn, body.counterparty, "People & P2P" if body.as_person else body.category,
                                              "p2p" if body.as_person else None, person_id)
+        _refresh(conn)
         return {"updated": n}
 
 
@@ -369,12 +407,22 @@ def set_balance(aid: int, body: BalanceIn):
         if not a:
             raise HTTPException(404)
         is_card = a["type"] == "credit_card"
+        if a["type"] == "cash":
+            # Less cash than expected means you spent some without logging it: record that as spending.
+            expected = networth.account_balance(conn, a, body.date)
+            gap = round((expected or 0) - body.balance, 2)
+            if expected is not None and gap > 0:
+                conn.execute("""INSERT INTO transactions(account_id, date, amount, description, counterparty, channel,
+                                                         category, kind, cat_source, hash)
+                                VALUES (?,?,?, 'Cash spent but not logged', 'UNLOGGED CASH', 'MANUAL',
+                                        'Unlogged Cash', 'expense', 'user', ?)""",
+                             (aid, body.date, -gap, f"manual:{uuid.uuid4().hex}"))
         conn.execute("""INSERT INTO imports(filename, sha256, account_id, parser, status, period_start, period_end,
                                             closing_balance, statement_due)
                         VALUES ('Balance entered by you', ?, ?, 'manual_balance', 'ok', ?, ?, ?, ?)""",
                      (f"manual:{aid}:{body.date}:{body.balance}", aid, body.date, body.date,
                       None if is_card else body.balance, abs(body.balance) if is_card else None))
-        networth.snapshot(conn)
+        _refresh(conn)
     return {"ok": True}
 
 
@@ -515,6 +563,8 @@ def not_a_person(pid: int, body: MerchantIn):
         p = one(conn, "SELECT * FROM people WHERE id=?", (pid,))
         if not p:
             raise HTTPException(404)
+        # Rows you marked as an IOU are locked to "person"; unlock them so the shop's category applies.
+        conn.execute("UPDATE transactions SET cat_source='none' WHERE person_id=? AND category='People & P2P'", (pid,))
         conn.execute("UPDATE transactions SET person_id=NULL, iou=0 WHERE person_id=?", (pid,))
         conn.execute("DELETE FROM splits WHERE person_id=?", (pid,))
         conn.execute("DELETE FROM people WHERE id=?", (pid,))
@@ -774,6 +824,34 @@ def put_secret(body: SecretIn):
     return {"ok": True}
 
 
+# --- Backups ----------------------------------------------------------------
+
+@app.get("/api/backups")
+def get_backups():
+    return {"items": backup.list_backups(), "path": str(BACKUP_DIR)}
+
+
+@app.post("/api/backups")
+def create_backup():
+    b = backup.create("manual")
+    if not b:
+        raise HTTPException(400, "There is no data to back up yet.")
+    return b
+
+
+class RestoreIn(BaseModel):
+    name: str
+
+
+@app.post("/api/backups/restore")
+def restore_backup(body: RestoreIn):
+    with watcher._lock:  # not in the middle of an import
+        try:
+            return backup.restore(body.name)
+        except backup.BackupError as e:
+            raise HTTPException(400, str(e))
+
+
 # --- Frontend ---------------------------------------------------------------
 
 if WEB_DIST.exists():
@@ -781,8 +859,10 @@ if WEB_DIST.exists():
 
     @app.get("/{path:path}")
     def spa(path: str):
-        f = WEB_DIST / path
-        if path and f.is_file():
+        # Resolve first: "../" or an absolute path must never reach files outside the dashboard folder.
+        root = WEB_DIST.resolve()
+        f = (root / path).resolve()
+        if path and f.is_relative_to(root) and f.is_file():
             return FileResponse(f)
         # index.html names the current hashed bundle; never let the window keep a stale copy
         return FileResponse(WEB_DIST / "index.html", headers={"Cache-Control": "no-cache"})

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, useApi } from "../api";
 import { Card, useToast } from "../components/ui";
-import { titleCase } from "../format";
+import { dateLabel, titleCase } from "../format";
 
 const SLOT_LABEL = {
   hsbc: "HSBC statements", kotak: "Kotak savings", kotak_cc: "Kotak credit card", yes: "Yes Bank savings",
@@ -51,7 +51,7 @@ function AccountRow({ a, onChange }) {
       </div>
       {open && (
         <div className="row" style={{ marginTop: 6 }}>
-          <span className="muted">{a.type === "credit_card" ? "Amount owed" : "Closing balance"} as of</span>
+          <span className="muted">{a.type === "credit_card" ? "Amount owed" : a.type === "cash" ? "Cash in your wallet" : "Closing balance"} as of</span>
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           <input type="number" step="0.01" placeholder="₹" style={{ width: 130 }} value={bal} onChange={(e) => setBal(e.target.value)} />
           <button className="primary" disabled={bal === ""} onClick={save}>Save</button>
@@ -73,6 +73,53 @@ function ListSetting({ label, help, value, onSave }) {
       </span>
       <span className="muted" style={{ fontSize: 12 }}>{help}</span>
     </label>
+  );
+}
+
+const BACKUP_KIND = { daily: "daily", manual: "made by you", "before-restore": "before a restore", "before-upgrade": "before an update" };
+
+function Backups() {
+  const { data, error, reload } = useApi("/api/backups");
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const items = data?.items || [];
+  const run = async (fn) => {
+    setBusy(true);
+    try { await fn(); } catch (e) { toast(e.message); }
+    setBusy(false);
+  };
+  const create = () => run(async () => { await api.post("/api/backups"); toast("Backup saved"); reload(); });
+  const restore = (b) => {
+    if (!confirm(`Replace your current data with the backup from ${dateLabel(b.date)}, ${b.time}? Your current data is backed up first, so you can go back.`)) return;
+    run(async () => {
+      await api.post("/api/backups/restore", { name: b.name });
+      window.location.reload(); // every page's data has changed
+    });
+  };
+  return (
+    <Card title="Backups" className="span2"
+          extra={<button className="primary" onClick={create} disabled={busy}>{busy ? "Working…" : "Back up now"}</button>}>
+      <div className="sub" style={{ marginBottom: 8 }}>
+        Saved automatically once a day while the app is running: the last 30, plus one for each older month. Backups cover
+        everything in the app, but not the original statement files. {data?.path && <>Folder: <code>{data.path}</code></>}
+      </div>
+      {error && <div className="up-bad">Couldn't load backups: {error.message} <button className="ghost" onClick={reload}>Retry</button></div>}
+      <div className="table-wrap" style={{ maxHeight: 280 }}>
+        <table>
+          <tbody>
+            {items.map((b) => (
+              <tr key={b.name}>
+                <td>{dateLabel(b.date)}, {b.time}</td>
+                <td><span className="pill">{BACKUP_KIND[b.kind]}</span></td>
+                <td className="num muted">{Math.max(1, Math.round(b.size / 1024))} KB</td>
+                <td><button className="ghost" disabled={busy} onClick={() => restore(b)}>Restore</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {data && !items.length && <div className="muted">None yet. The first one is made once there is data to save.</div>}
+      </div>
+    </Card>
   );
 }
 
@@ -142,8 +189,10 @@ export default function Settings() {
           <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
             New banks and cards are added automatically when their first statement is imported. "Set balance" records a
             closing balance yourself (for a card: the amount you owe); later transactions roll it forward.
+            For Cash, enter what's in your wallet: if it's less than expected, the gap is recorded as "Unlogged Cash" spending.
           </div>
         </Card>
+        <Backups />
         <Card title="Learned rules" className="span2">
           <div className="sub" style={{ marginBottom: 8 }}>From your corrections (you) and Claude (AI). Delete one to re-categorize that payee.</div>
           <div className="table-wrap" style={{ maxHeight: 360 }}>

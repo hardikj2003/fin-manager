@@ -8,12 +8,27 @@ from . import investments
 from .db import one, rows
 
 
+def _cash_moves(conn, acct_id: int, after: str, as_of: str) -> tuple[float, int]:
+    """Cash in hand changes with entries logged in the Cash account and with ATM withdrawals elsewhere."""
+    r = one(conn, """SELECT COALESCE(SUM(CASE WHEN account_id=:a THEN amount ELSE -amount END), 0) s, COUNT(*) n
+                     FROM transactions WHERE date > :after AND date <= :as_of
+                       AND (account_id=:a OR (category='Cash Withdrawal' AND kind='transfer' AND excluded=0))""",
+            {"a": acct_id, "after": after, "as_of": as_of})
+    return r["s"], r["n"]
+
+
 def account_balance(conn, acct: dict, as_of: str) -> float | None:
     """Savings: last statement closing balance rolled forward. Cards: outstanding (positive = you owe)."""
     imp = one(conn, """SELECT period_end, closing_balance, statement_due FROM imports
                        WHERE account_id=? AND status='ok' AND period_end <= ?
                          AND (closing_balance IS NOT NULL OR statement_due IS NOT NULL)
                        ORDER BY period_end DESC, id DESC LIMIT 1""", (acct["id"], as_of))
+    if acct["type"] == "cash":
+        anchored = imp and imp["closing_balance"] is not None
+        moved, n = _cash_moves(conn, acct["id"], imp["period_end"] if anchored else "", as_of)
+        if not anchored and not n:
+            return None
+        return round((imp["closing_balance"] if anchored else 0) + moved, 2)
     if acct["type"] == "credit_card":
         if imp and imp["statement_due"] is not None:
             after = one(conn, "SELECT COALESCE(SUM(amount),0) s FROM transactions WHERE account_id=? AND date>? AND date<=?",
@@ -26,10 +41,6 @@ def account_balance(conn, acct: dict, as_of: str) -> float | None:
         after = one(conn, "SELECT COALESCE(SUM(amount),0) s FROM transactions WHERE account_id=? AND date>? AND date<=?",
                     (acct["id"], imp["period_end"], as_of))["s"]
         return round(imp["closing_balance"] + after, 2)
-    if acct["type"] == "cash":
-        s = one(conn, "SELECT COALESCE(SUM(amount),0) s, COUNT(*) n FROM transactions WHERE account_id=? AND date<=?",
-                (acct["id"], as_of))
-        return round(s["s"], 2) if s["n"] else None
     # fall back to the running balance printed on the last transaction
     last = one(conn, """SELECT balance FROM transactions WHERE account_id=? AND date<=? AND balance IS NOT NULL
                         ORDER BY date DESC, id ASC LIMIT 1""", (acct["id"], as_of))

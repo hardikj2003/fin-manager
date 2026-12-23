@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     fx_currency TEXT,
     category TEXT,
     kind TEXT NOT NULL DEFAULT 'expense', -- expense | income | refund | transfer | cc_payment | investment | p2p
-    cat_source TEXT NOT NULL DEFAULT 'none', -- user | rule | llm | heuristic | none
+    cat_source TEXT NOT NULL DEFAULT 'none', -- user | user_rule | rule | llm | heuristic | none
     person_id INTEGER REFERENCES people(id),
     iou INTEGER NOT NULL DEFAULT 0,     -- 1 = money lent/borrowed, counts toward a person's balance, not spending
     transfer_id INTEGER,                -- matched counterpart transaction (self transfer / card payment)
@@ -283,8 +283,50 @@ DEFAULT_ACCOUNTS = [
 ]
 
 
+SCHEMA_VERSION = 2
+
+
+def _migrate(conn):
+    """One-time fixes for databases created by older versions. New databases pass through unchanged."""
+    v = conn.execute("PRAGMA user_version").fetchone()[0]
+    if v < 1:
+        # Taking cash out only moves money to the Cash account; what you buy with it is the spending.
+        conn.execute("UPDATE categories SET grp='Transfers', kind='transfer' WHERE name='Cash Withdrawal'")
+        conn.execute("UPDATE rules SET kind='transfer' WHERE category='Cash Withdrawal' AND kind='expense'")
+        conn.execute("""UPDATE transactions SET kind='transfer'
+                        WHERE category='Cash Withdrawal' AND kind IN ('expense','refund')""")
+        # Payees categorized in Review used to miss their 80C / 80D tag.
+        conn.execute("""UPDATE transactions SET tax_tag=(SELECT tax_tag FROM categories c WHERE c.name=category)
+                        WHERE tax_tag IS NULL""")
+    if v < 2:
+        # Rows filled in by a rule you taught used to be locked as if chosen one by one. Unlock those that
+        # still agree with their rule; anything that differs was a deliberate one-off choice.
+        conn.execute("""UPDATE transactions SET cat_source='user_rule'
+                        WHERE cat_source='user' AND channel != 'MANUAL'
+                          AND iou = COALESCE((SELECT track_balance FROM people p WHERE p.id=person_id), 0)
+                          AND EXISTS (SELECT 1 FROM rules r WHERE r.source='user' AND r.match_type='exact'
+                                        AND r.field='counterparty' AND UPPER(r.pattern)=UPPER(counterparty)
+                                        AND r.category=transactions.category)""")
+    if v < SCHEMA_VERSION:
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def _needs_upgrade() -> bool:
+    if not DB_PATH.exists():
+        return False
+    conn = connect()
+    try:
+        return conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION
+    finally:
+        conn.close()
+
+
 def init_db():
+    from . import backup
     from .seed import seed_categories_and_rules
+
+    if _needs_upgrade():
+        backup.create("before-upgrade")  # no-op for an empty database
 
     with tx() as conn:
         conn.executescript(SCHEMA)
@@ -294,3 +336,4 @@ def init_db():
                 (name, inst, typ),
             )
         seed_categories_and_rules(conn)
+        _migrate(conn)

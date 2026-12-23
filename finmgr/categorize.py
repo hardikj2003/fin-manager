@@ -101,7 +101,8 @@ def classify(ctx: Context, t: dict) -> dict:
         return _from_rule(ctx, rule, amt, res)
 
     if t.get("channel") == "ATM":
-        res.update(category="Cash Withdrawal", kind="expense", cat_source="heuristic")
+        # moves money to the Cash account; spending is what you log from there
+        res.update(category="Cash Withdrawal", kind="transfer", cat_source="heuristic")
         return res
 
     if _is_aggregator(cp):
@@ -126,7 +127,9 @@ def _from_rule(ctx, rule, amt, res):
     kind = rule["kind"] or ctx.cat_kind.get(cat, "expense")
     if kind == "expense" and amt > 0:
         kind = "refund"
-    src = {"user": "user", "llm": "llm"}.get(rule["source"], "rule")
+    # 'user' means you chose this one row by hand and locks it. Rows that follow a rule you taught get
+    # 'user_rule', so changing or deleting the rule updates them too.
+    src = {"user": "user_rule", "llm": "llm"}.get(rule["source"], "rule")
     res.update(category=cat, kind=kind, cat_source=src)
     if rule["person_id"]:
         p = ctx.conn.execute("SELECT * FROM people WHERE id=?", (rule["person_id"],)).fetchone()
@@ -143,13 +146,18 @@ def _from_rule(ctx, rule, amt, res):
 def reclassify(conn, where: str = "1=1", params=()):
     """Re-run classification for non-user-edited transactions matching `where`."""
     ctx = Context(conn)
+    tax_tags = {r["name"]: r["tax_tag"] for r in rows(conn, "SELECT name, tax_tag FROM categories")}
     txns = rows(conn, f"""SELECT t.*, a.type AS account_type FROM transactions t
                           JOIN accounts a ON a.id=t.account_id
                           WHERE t.cat_source != 'user' AND t.transfer_id IS NULL AND ({where})""", params)
     for t in txns:
         r = classify(ctx, t)
-        conn.execute("UPDATE transactions SET category=?, kind=?, cat_source=?, person_id=?, iou=? WHERE id=?",
-                     (r["category"], r["kind"], r["cat_source"], r["person_id"], r["iou"], t["id"]))
+        # The tax tag follows the category, otherwise 80C/80D totals miss payees fixed in Review.
+        tag = tax_tags.get(r["category"])
+        if r["category"] == t["category"]:
+            tag = t["tax_tag"] or tag
+        conn.execute("UPDATE transactions SET category=?, kind=?, cat_source=?, person_id=?, iou=?, tax_tag=? WHERE id=?",
+                     (r["category"], r["kind"], r["cat_source"], r["person_id"], r["iou"], tag, t["id"]))
     return len(txns)
 
 

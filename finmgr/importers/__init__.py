@@ -78,17 +78,48 @@ def _txn_hash(account_id, t, n) -> str:
     return hashlib.sha1(key.encode()).hexdigest()
 
 
+def _ref_tokens(*texts) -> set[str]:
+    """Bank reference numbers (UPI/IMPS/NEFT ids) found in a row's narration or reference column."""
+    return set(re.findall(r"\d{9,}", " ".join(str(t) for t in texts if t)))
+
+
+def _same_payment(conn, account_id: int, import_id: int, t, used: set[int]) -> int | None:
+    """The same payment from another file format (HSBC's PDF and Excel word the narration differently, so
+    the text hash differs). Needs the same date and amount plus proof: a shared reference number or an
+    identical running balance. Each stored row can stand for only one row of the new file."""
+    for o in conn.execute("""SELECT id, description, ref, balance FROM transactions
+                             WHERE account_id=? AND date=? AND amount=? AND import_id IS NOT NULL AND import_id != ?
+                             ORDER BY id""", (account_id, t.date, t.amount, import_id)).fetchall():
+        if o["id"] in used:
+            continue
+        same_balance = t.balance is not None and o["balance"] is not None and abs(t.balance - o["balance"]) < 0.005
+        if same_balance or _ref_tokens(t.description, t.ref) & _ref_tokens(o["description"], o["ref"]):
+            return o["id"]
+    return None
+
+
 def store_statement(conn, st: ParsedStatement, import_id: int, account_id: int) -> tuple[int, int]:
     acct_type = conn.execute("SELECT type FROM accounts WHERE id=?", (account_id,)).fetchone()["type"]
     ctx = categorize.Context(conn)
     added = dupes = merged = 0
     seen: dict[str, int] = {}
+    hashed = []
     for t in st.txns:
         base = f"{t.date}|{t.amount:.2f}|{t.description}"
         n = seen.get(base, 0)
         seen[base] = n + 1
         h = _txn_hash(account_id, t, n)
-        if conn.execute("SELECT 1 FROM transactions WHERE hash=?", (h,)).fetchone():
+        found = conn.execute("SELECT id FROM transactions WHERE hash=?", (h,)).fetchone()
+        hashed.append((t, h, found["id"] if found else None))
+    # Exact matches claim their rows first, so a looser match can't take a row that belongs to another.
+    used = {found for _, _, found in hashed if found}
+    for t, h, found in hashed:
+        if found:
+            dupes += 1
+            continue
+        same = _same_payment(conn, account_id, import_id, t, used)
+        if same:
+            used.add(same)
             dupes += 1
             continue
         p = narration.parse(t.description)
@@ -125,7 +156,7 @@ def merge_manual(conn, txn_id: int) -> int:
     note = " · ".join(x for x in (m["description"], m["notes"]) if x)
     fields = {"notes": note or t["notes"], "person_id": m["person_id"] or t["person_id"],
               "iou": m["iou"] or t["iou"], "excluded": m["excluded"]}
-    if m["cat_source"] == "user":
+    if m["cat_source"] in ("user", "user_rule"):
         fields.update(category=m["category"], kind=m["kind"], cat_source="user", tax_tag=m["tax_tag"])
     conn.execute(f"UPDATE transactions SET {', '.join(f'{k}=?' for k in fields)} WHERE id=?", [*fields.values(), txn_id])
     conn.execute("UPDATE splits SET txn_id=? WHERE txn_id=?", (txn_id, m["id"]))

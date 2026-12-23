@@ -56,6 +56,24 @@ where you can retry them, for example with a PDF password.
 After that, money moving between your own accounts is paired up: card bill payments and self transfers
 are excluded from spending. Refunds take the category of the original purchase.
 
+Taking cash out of an ATM moves money to the **Cash** account; it isn't spending yet. Log what you buy with it, or
+now and then use Settings → Accounts → Cash → **Set balance**: any gap is recorded as "Unlogged Cash" spending.
+
+## Backups
+
+The database is backed up once a day while the app runs, to `~/Library/Application Support/Fin Manager/Backups`
+(the last 30 days, plus one per older month). It is outside this folder so deleting the folder doesn't delete the
+backups. Use Settings → Backups to back up now or restore; a restore saves your current data first. An empty
+database is never backed up. Statement files in `data/archive` are not included.
+
+## Tests
+
+```bash
+.venv/bin/python -m unittest discover -s tests -t .
+```
+
+Tests use a temporary data folder and never touch your real data.
+
 ## CLI
 
 ```bash
@@ -67,6 +85,7 @@ are excluded from spending. Refunds take the category of the original purchase.
 
 ## Data & privacy
 
-Everything stays in `data/finance.db` on this Mac. PDF passwords and the Anthropic API key live in the
+Everything stays on this Mac, in `data/finance.db` and its backups. The server answers only to `127.0.0.1` / `localhost`
+and rejects requests from other websites. PDF passwords and the Anthropic API key live in the
 macOS Keychain. With Claude enabled, payee names, amounts and narrations are sent for categorization.
 A full statement PDF is sent only when no local parser can read it.
