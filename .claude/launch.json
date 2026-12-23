@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "fin-manager", "runtimeExecutable": "/Users/apple/Desktop/fin-manager/run.sh", "runtimeArgs": [], "port": 8765 }
+  ]
+}
