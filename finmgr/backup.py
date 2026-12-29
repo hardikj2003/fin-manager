@@ -16,9 +16,9 @@ from .config import BACKUP_DIR, DB_PATH
 
 log = logging.getLogger(__name__)
 
-NAME_RE = re.compile(r"^fin-(\d{4}-\d{2}-\d{2})-(\d{6})-(daily|manual|before-restore|before-upgrade)(?:-\d+)?\.db$")
+NAME_RE = re.compile(r"^fin-(\d{4}-\d{2}-\d{2})-(\d{6})-(daily|manual|before-restore|before-upgrade|before-undo)(?:-\d+)?\.db$")
 KEEP_DAILY = 30           # plus the newest daily backup of every older month
-KEEP_AUTOMATIC_OTHER = 10  # before-restore / before-upgrade; manual backups are never deleted
+KEEP_AUTOMATIC_OTHER = 10  # before-restore / -upgrade / -undo; manual backups are never deleted
 CHECK_EVERY = 3600
 _lock = threading.RLock()
 
@@ -111,7 +111,7 @@ def _prune():
         if i >= KEEP_DAILY and month in months:
             drop.append(b)
         months.add(month)
-    for kind in ("before-restore", "before-upgrade"):
+    for kind in ("before-restore", "before-upgrade", "before-undo"):
         drop += [b for b in items if b["kind"] == kind][KEEP_AUTOMATIC_OTHER:]
     for b in drop:
         (BACKUP_DIR / b["name"]).unlink(missing_ok=True)

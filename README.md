@@ -28,8 +28,13 @@ feature that uses the internet is **Refresh prices** on the Investments page, an
 ## Monthly routine
 
 1. Download statements (HSBC, Kotak savings, Kotak card, Yes Bank card, CAMS/KFintech CAS, NSDL/CDSL CAS).
-2. Save them into `data/inbox/`, or drag them onto the **Import statements** page.
+2. Drag them onto the **Import statements** page. You see every row, the account and a balance check first, and
+   nothing is saved until you click Import. Or save them into `data/inbox/` to import without a preview.
 3. Open **Review** to teach it any new payees. You do this once per payee.
+
+**Undo:** every import has an Undo button on the same page. It removes what that file added, brings back entries you
+logged by hand, and keeps rows that another imported statement also contains. A backup is saved first. Imports made
+before this feature existed can't be undone.
 
 Imported files are moved to `data/archive/YYYY-MM/`. Files that couldn't be read go to `data/failed/`,
 where you can retry them, for example with a PDF password.

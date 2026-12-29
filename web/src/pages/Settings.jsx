@@ -76,7 +76,8 @@ function ListSetting({ label, help, value, onSave }) {
   );
 }
 
-const BACKUP_KIND = { daily: "daily", manual: "made by you", "before-restore": "before a restore", "before-upgrade": "before an update" };
+const BACKUP_KIND = { daily: "daily", manual: "made by you", "before-restore": "before a restore", "before-upgrade": "before an update",
+  "before-undo": "before undoing an import" };
 
 function Backups() {
   const { data, error, reload } = useApi("/api/backups");

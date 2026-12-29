@@ -27,6 +27,20 @@ class ParsedStatement:
     total_due: float | None = None
 
 
+def check_balances(st: "ParsedStatement") -> dict | None:
+    """Use the running balance column to prove each row's amount. A mismatch means a misread amount or a
+    missing row just before it. Returns None when the statement has no balances to check."""
+    ocr = getattr(st, "ocr_check", None)
+    if ocr:
+        return {"checked": ocr["rows"], "mismatches": ocr["mismatches"]}
+    pairs = [(i, a, b) for i, (a, b) in enumerate(zip(st.txns, st.txns[1:])) if a.balance is not None and b.balance is not None]
+    if not pairs:
+        return None
+    oldest_first = [i + 1 for i, a, b in pairs if abs(a.balance + b.amount - b.balance) > 0.02]
+    newest_first = [i for i, a, b in pairs if abs(b.balance + a.amount - a.balance) > 0.02]
+    return {"checked": len(pairs), "mismatches": min(oldest_first, newest_first, key=len)}
+
+
 class NeedsPassword(Exception):
     pass
 

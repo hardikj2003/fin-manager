@@ -6,7 +6,6 @@ import io
 import json
 import re
 
-from ..config import CAS_DIR
 from .base import NeedsPassword, parse_amount, parse_date
 
 CAS_MARKERS = ["CONSOLIDATED ACCOUNT STATEMENT", "CAMS", "KFINTECH", "KARVY", "NSDL", "CDSL",
@@ -108,9 +107,11 @@ def import_cas(conn, data: bytes, password: str | None) -> dict:
                                     _h(folio["folio"], s["scheme"], t["date"], t["amount"], t.get("units"), t["type"])))
                 added += cur.rowcount
     # Keep the full parse for capital-gains computation (detailed statements only).
+    # The caller writes the file once the import is saved, so a preview or a failed import leaves it alone.
+    out = {"added": added, "kind": "mf_cas", "period_end": period_to}
     if d.get("cas_type") == "DETAILED":
-        (CAS_DIR / "latest_mf_cas.json").write_text(parsed)
-    return {"added": added, "kind": "mf_cas", "period_end": period_to}
+        out["mf_cas_json"] = parsed
+    return out
 
 
 def _import_demat(conn, d: dict) -> dict:

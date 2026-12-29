@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS imports (
     sha256 TEXT NOT NULL,
     account_id INTEGER REFERENCES accounts(id),
     parser TEXT,
-    status TEXT NOT NULL,               -- ok | failed | duplicate_file | needs_password
+    status TEXT NOT NULL,               -- ok | failed | duplicate_file | needs_password | undone
     n_added INTEGER DEFAULT 0,
     n_duplicates INTEGER DEFAULT 0,
     period_start TEXT,
@@ -37,6 +37,27 @@ CREATE TABLE IF NOT EXISTS imports (
     imported_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_imports_sha ON imports(sha256);
+
+-- What an import needs in order to be undone -----------------------------------
+-- Every stored row a file contained, including ones skipped as duplicates: undoing one of two
+-- overlapping statements must not remove rows the other one also has.
+CREATE TABLE IF NOT EXISTS import_seen (
+    import_id INTEGER NOT NULL REFERENCES imports(id) ON DELETE CASCADE,
+    txn_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    PRIMARY KEY (import_id, txn_id)
+);
+CREATE INDEX IF NOT EXISTS idx_seen_txn ON import_seen(txn_id);
+
+CREATE TABLE IF NOT EXISTS import_undo (
+    import_id INTEGER PRIMARY KEY REFERENCES imports(id) ON DELETE CASCADE,
+    data TEXT NOT NULL                  -- JSON: account changes, or the investments it replaced
+);
+
+-- The entry you logged by hand, as it was before a statement row replaced it.
+CREATE TABLE IF NOT EXISTS merged_manual (
+    txn_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    data TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS people (
     id INTEGER PRIMARY KEY,

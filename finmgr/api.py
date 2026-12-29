@@ -2,7 +2,6 @@
 
 import json
 import logging
-import shutil
 import uuid
 from contextlib import asynccontextmanager
 from datetime import date
@@ -18,7 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import alerts, analytics, backup, categorize, investments, networth, secrets, tax, watcher
 from .config import BACKUP_DIR, FAILED_DIR, INBOX_DIR, WEB_DIST
 from .db import all_settings, connect, get_setting, init_db, one, rows, set_setting, tx
-from .importers import import_file
+from .importers import import_file, preview, undo, undo_import
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +25,7 @@ log = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app):
     init_db()
+    preview.clear()
     backups = backup.start()
     obs = watcher.start()
     try:
@@ -433,7 +433,9 @@ def imports():
     conn = connect()
     try:
         return {
-            "history": rows(conn, """SELECT i.*, a.name account FROM imports i LEFT JOIN accounts a ON a.id=i.account_id
+            "history": rows(conn, """SELECT i.*, a.name account,
+                                        i.status='ok' AND EXISTS (SELECT 1 FROM import_undo u WHERE u.import_id=i.id) can_undo
+                                     FROM imports i LEFT JOIN accounts a ON a.id=i.account_id
                                      ORDER BY i.id DESC LIMIT 100"""),
             "inbox": [p.name for p in watcher.pending_files()],
             "failed": sorted(p.name for p in FAILED_DIR.iterdir() if p.is_file() and not p.name.startswith(".")),
@@ -443,18 +445,66 @@ def imports():
         conn.close()
 
 
-@app.post("/api/upload")
-async def upload(files: list[UploadFile] = File(...)):
-    saved = []
-    for f in files:
-        name = Path(f.filename or "upload").name
-        dest = INBOX_DIR / name
-        with dest.open("wb") as out:
-            shutil.copyfileobj(f.file, out)
-        saved.append(dest)
-    from .importers import import_paths
+# Plain functions, not async: reading a PDF is slow, and FastAPI runs these in a worker thread so the
+# rest of the app stays responsive.
+@app.post("/api/imports/preview")
+def preview_files(files: list[UploadFile] = File(...)):
+    return {"tokens": [preview.add(f.filename, f.file) for f in files]}
+
+
+@app.get("/api/imports/preview")
+def list_previews():
+    return {"items": preview.views()}
+
+
+class PreviewPatch(BaseModel):
+    password: str | None = None
+    account_id: int | None = None
+
+
+@app.patch("/api/imports/preview/{token}")
+def change_preview(token: str, body: PreviewPatch):
+    try:
+        preview.change(token, body.password, body.account_id)
+    except preview.Gone as e:
+        raise HTTPException(404, str(e))
+    return {"ok": True}
+
+
+@app.delete("/api/imports/preview/{token}")
+def discard_preview(token: str):
+    preview.discard(token)
+    return {"ok": True}
+
+
+class ConfirmIn(BaseModel):
+    skip: list[int] = []  # row numbers you unticked
+
+
+@app.post("/api/imports/preview/{token}/confirm")
+def confirm_preview(token: str, body: ConfirmIn):
     with watcher._lock:
-        return {"results": import_paths(saved)}
+        try:
+            return preview.confirm(token, body.skip)
+        except preview.Gone as e:
+            raise HTTPException(404, str(e))
+
+
+@app.get("/api/imports/{import_id}/undo")
+def undo_summary(import_id: int):
+    try:
+        return q(undo.summary, import_id)
+    except undo.CannotUndo as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/imports/{import_id}/undo")
+def undo_one_import(import_id: int):
+    with watcher._lock:
+        try:
+            return undo_import(import_id)
+        except undo.CannotUndo as e:
+            raise HTTPException(400, str(e))
 
 
 @app.post("/api/imports/scan")

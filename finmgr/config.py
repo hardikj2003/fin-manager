@@ -8,6 +8,7 @@ INBOX_DIR = DATA_DIR / "inbox"
 ARCHIVE_DIR = DATA_DIR / "archive"
 FAILED_DIR = DATA_DIR / "failed"
 CAS_DIR = DATA_DIR / "cas"
+STAGING_DIR = DATA_DIR / "staging"  # files being previewed, not imported yet
 # Outside the project folder so resetting that folder can't delete the backups too. A custom data
 # folder (tests, a second profile) keeps its own backups and never mixes with the real ones.
 BACKUP_DIR = (DATA_DIR / "backups" if "FINMGR_DATA_DIR" in os.environ
